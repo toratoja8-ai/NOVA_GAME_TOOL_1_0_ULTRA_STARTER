@@ -63,6 +63,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: NOVA-GAME-TOOL-1.2-WINDOWS-x64
-          path: dist/NOVA-GAME-TOOL-1.1-WINDOWS-x64.zip
+          path: dist/NOVA-GAME-TOOL-1.2-WINDOWS-x64.zip
           if-no-files-found: error
           retention-days: 14
