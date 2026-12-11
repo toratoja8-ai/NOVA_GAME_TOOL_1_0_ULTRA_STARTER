@@ -370,12 +370,18 @@ class NovaGameTool(QMainWindow):
     def remove_selected(self):
         idx = self.selected_game()
         if idx is None: return
+        if self.session:
+            self.update_session()
         if self.session and self.session["game_index"] == idx:
             QMessageBox.warning(self, "Aktywna sesja", "Nie można usunąć gry, której sesja jest obecnie śledzona.")
             return
         name = self.games[idx].get("name", "grę")
         if QMessageBox.question(self, "Usuń wpis", f"Czy usunąć {name} z biblioteki? Pliki gry nie zostaną usunięte.") == QMessageBox.Yes:
-            self.games.pop(idx); save_games(self.games); self.refresh_library()
+            self.games.pop(idx)
+            if self.session and self.session["game_index"] > idx:
+                self.session["game_index"] -= 1
+            save_games(self.games)
+            self.refresh_library()
 
     def show_selected_details(self):
         idx = self.selected_game()
