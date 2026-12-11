@@ -19,6 +19,24 @@ def _steam_roots() -> list[Path]:
         Path("C:/Steam"),
         Path(os.getenv("LOCALAPPDATA", str(Path.home() / "AppData/Local"))) / "Steam",
     ]
+    try:
+        import winreg
+        registry_locations = [
+            (winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam", "SteamPath"),
+            (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Valve\Steam", "InstallPath"),
+            (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Valve\Steam", "InstallPath"),
+        ]
+        for hive, key_path, value_name in registry_locations:
+            try:
+                with winreg.OpenKey(hive, key_path) as key:
+                    install_path, _ = winreg.QueryValueEx(key, value_name)
+                    if install_path:
+                        candidates.append(Path(install_path))
+            except OSError:
+                continue
+    except ImportError:
+        pass
+
     roots: set[Path] = set()
     for install in candidates:
         steamapps = install / "steamapps"
@@ -110,12 +128,15 @@ def parse_epic_manifest(path: Path) -> dict[str, Any] | None:
 
 
 def _gog_roots() -> list[Path]:
-    return [
+    roots = [
         Path(os.getenv("ProgramFiles(x86)", "C:/Program Files (x86)")) / "GOG Galaxy" / "Games",
         Path(os.getenv("ProgramFiles", "C:/Program Files")) / "GOG Galaxy" / "Games",
         Path("C:/GOG Games"),
         Path("D:/GOG Games"),
     ]
+    configured = os.getenv("GOG_GAMES_PATH", "")
+    roots.extend(Path(item.strip()) for item in configured.split(os.pathsep) if item.strip())
+    return roots
 
 
 def parse_gog_info(path: Path) -> dict[str, Any] | None:
