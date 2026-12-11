@@ -1,12 +1,43 @@
 @echo off
 setlocal
 cd /d "%~dp0"
+
 echo ============================================
-echo       NOVA GAME TOOL 1.0 - ULTRA BUILD
+echo       NOVA GAME TOOL 1.1 - ULTRA BUILD
 echo ============================================
-py -m pip install --upgrade pip
-py -m pip install -r requirements.txt pyinstaller
-py -m PyInstaller --noconfirm --clean --windowed --name "NOVA GAME TOOL" src\main.py
+
+where py >nul 2>nul
+if errorlevel 1 (
+  echo [ERROR] Python Launcher (py) was not found.
+  echo Install Python 3.10+ and try again.
+  pause
+  exit /b 1
+)
+
+py -3 -m pip install --upgrade pip
+if errorlevel 1 goto :failed
+
+py -3 -m pip install -r requirements-build.txt
+if errorlevel 1 goto :failed
+
+py -3 -m compileall -q src
+if errorlevel 1 goto :failed
+
+py -3 -m PyInstaller --noconfirm --clean --windowed --onedir --name "NOVA GAME TOOL" --collect-all PySide6 --collect-all shiboken6 src\main.py
+if errorlevel 1 goto :failed
+
+powershell -NoProfile -Command "Compress-Archive -Path 'dist\NOVA GAME TOOL' -DestinationPath 'dist\NOVA-GAME-TOOL-1.1-WINDOWS-x64.zip' -Force"
+if errorlevel 1 goto :failed
+
 echo.
-echo Build complete. Check the dist folder.
+echo [SUCCESS] Build completed.
+echo EXE: dist\NOVA GAME TOOL\NOVA GAME TOOL.exe
+echo ZIP: dist\NOVA-GAME-TOOL-1.1-WINDOWS-x64.zip
 pause
+exit /b 0
+
+:failed
+echo.
+echo [ERROR] Build failed. Read the error above.
+pause
+exit /b 1
