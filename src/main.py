@@ -85,7 +85,7 @@ def discovery_roots():
     roots.update({
         pf / "Epic Games", pfx / "Epic Games",
         pf / "GOG Galaxy" / "Games", pfx / "GOG Galaxy" / "Games",
-        local / " GOG.com" / "Galaxy" / "Games",
+        local / "GOG.com" / "Galaxy" / "Games",
     })
     return [p for p in roots if p.is_dir()]
 
