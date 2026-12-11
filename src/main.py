@@ -510,7 +510,14 @@ class NovaGameTool(QMainWindow):
         install_dir = Path(game.get("install_dir") or (path.parent if game.get("path") else ""))
         process_pid = None
         try:
-            if path.is_file():
+            use_launcher = game.get("store") in ("Steam", "Epic Games") and bool(game.get("launcher_uri"))
+            if use_launcher:
+                uri = game["launcher_uri"]
+                if os.name == "nt":
+                    os.startfile(uri)
+                else:
+                    QDesktopServices.openUrl(QUrl(uri))
+            elif path.is_file():
                 process = subprocess.Popen([str(path)], cwd=str(path.parent))
                 process_pid = process.pid
             elif game.get("launcher_uri"):
@@ -742,10 +749,11 @@ class NovaGameTool(QMainWindow):
             QMessageBox.warning(self, "Okładka Steam", f"Nie udało się pobrać grafiki:\n{error}")
             return
         if game:
+            index = self.games.index(game)
             game["cover_path"] = path
             save_games(self.games, self.db_file)
             self.refresh_library()
-            self.show_selected_details()
+            self._select_game_in_list(index)
             self.footer_text.setText("Grafika gry zapisana lokalnie.")
 
     def scan_locations(self):
@@ -869,8 +877,12 @@ class NovaGameTool(QMainWindow):
             return
         self.session["boost_enabled"] = True
         changed = self._apply_boost_to_pids(pids)
+        if not changed:
+            self.session["boost_enabled"] = False
+            QMessageBox.warning(self, "NOVA GAME BOOSTER", "Windows odmówił zmiany priorytetu. Uruchom NOVA GAME TOOL z odpowiednimi uprawnieniami lub wybierz niższy priorytet.")
+            return
         self.boost_status.setText(f"BOOSTER: AKTYWNY ({changed})")
-        self.footer_text.setText("Game Booster zmienił priorytet procesu gry.")
+        self.footer_text.setText("Game Booster zmienił priorytet wyłącznie procesu gry.")
 
     def restore_game_priority(self, silent=False):
         if not self.session:
