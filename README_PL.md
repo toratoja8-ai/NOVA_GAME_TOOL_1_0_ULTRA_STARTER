@@ -69,7 +69,7 @@ Uruchom `build_windows.bat`. Skrypt instaluje zależności budowania, sprawdza s
 
 Wynik:
 - `dist\\NOVA GAME TOOL\\NOVA GAME TOOL.exe`
-- `dist\\NOVA-GAME-TOOL-1.1-WINDOWS-x64.zip` (nazwa archiwum z lokalnego skryptu może być aktualizowana osobno).
+- `dist\\NOVA-GAME-TOOL-1.2-WINDOWS-x64.zip` (nazwa paczki z lokalnego skryptu).
 
 Aplikacja używa trybu PyInstaller `onedir`: EXE musi pozostać razem z folderem `_internal` i plikami obok. Nie kopiuj samego EXE.
 
