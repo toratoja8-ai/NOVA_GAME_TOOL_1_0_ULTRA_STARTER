@@ -35,8 +35,8 @@ class LibraryHelpersTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             db_file = Path(directory) / "library.json"
             with patch.object(app, "DB_FILE", db_file):
-                app.save_games(sample)
-                loaded = app.load_games()
+                app.save_games(sample, db_file)
+                loaded = app.load_games(db_file)
                 self.assertEqual(loaded[0]["name"], "Example")
                 self.assertEqual(loaded[0]["total_seconds"], 720)
                 self.assertFalse(loaded[0]["favorite"])
