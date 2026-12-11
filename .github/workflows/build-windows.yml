@@ -9,6 +9,7 @@ on:
   pull_request:
     branches:
       - main
+      - nova-game-tool-1.1-ultra
   workflow_dispatch:
 
 permissions:
