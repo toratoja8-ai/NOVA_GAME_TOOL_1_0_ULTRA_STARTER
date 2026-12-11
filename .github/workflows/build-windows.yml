@@ -5,13 +5,19 @@ on:
     branches:
       - main
       - nova-game-tool-1.1-ultra
+      - nova-game-tool-1.2-ultra
   pull_request:
     branches:
       - main
+      - nova-game-tool-1.1-ultra
   workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: nova-game-tool-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build-windows:
@@ -56,12 +62,12 @@ jobs:
       - name: Package portable application
         shell: pwsh
         run: |
-          Compress-Archive -Path "dist/NOVA GAME TOOL" -DestinationPath "dist/NOVA-GAME-TOOL-1.1-WINDOWS-x64.zip" -Force
+          Compress-Archive -Path "dist/NOVA GAME TOOL" -DestinationPath "dist/NOVA-GAME-TOOL-1.2-WINDOWS-x64.zip" -Force
 
       - name: Upload Windows build
         uses: actions/upload-artifact@v4
         with:
-          name: NOVA-GAME-TOOL-1.1-WINDOWS-x64
-          path: dist/NOVA-GAME-TOOL-1.1-WINDOWS-x64.zip
+          name: NOVA-GAME-TOOL-1.2-WINDOWS-x64
+          path: dist/NOVA-GAME-TOOL-1.2-WINDOWS-x64.zip
           if-no-files-found: error
           retention-days: 14
