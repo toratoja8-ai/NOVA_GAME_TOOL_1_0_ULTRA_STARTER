@@ -16,7 +16,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: nova-game-tool-\${{ github.workflow }}-\${{ github.ref }}
+  group: nova-game-tool-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
