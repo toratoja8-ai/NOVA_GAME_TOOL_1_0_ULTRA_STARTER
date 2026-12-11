@@ -2,19 +2,19 @@ import sys, os, json, subprocess, time, platform
 from pathlib import Path
 from datetime import datetime
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLabel,
     QPushButton, QListWidget, QListWidgetItem, QFileDialog, QTabWidget,
     QFrame, QMessageBox, QLineEdit, QComboBox, QFormLayout, QSplitter,
-    QDialog, QDialogButtonBox, QProgressBar, QGridLayout
+    QDialog, QDialogButtonBox, QGridLayout
 )
 
 APP_NAME = "NOVA GAME TOOL"
-APP_VERSION = "1.0 ULTRA"
-DATA_DIR = Path(os.getenv("APPDATA", str(Path.home()))) / "NOVA_GAME_TOOL"
+APP_VERSION = "1.1 ULTRA"
+DATA_DIR = Path(os.getenv("APPDATA") or Path.home()) / "NOVA_GAME_TOOL"
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 DB_FILE = DATA_DIR / "library.json"
+EXCLUDED_EXE_WORDS = ("unins", "setup", "crash", "helper", "redist", "updater", "launcher")
 
 STYLE = """
 QMainWindow, QWidget { background:#080d18; color:#eaf1ff; font-family:'Segoe UI'; }
@@ -32,28 +32,62 @@ QListWidget::item:selected { background:#123c5a; border-radius:5px; }
 QTabWidget::pane { border:1px solid #233b5c; border-radius:10px; }
 QTabBar::tab { background:#101a2b; padding:11px 18px; margin-right:4px; border-top-left-radius:7px; border-top-right-radius:7px; }
 QTabBar::tab:selected { background:#123653; color:#61d9ff; }
-QProgressBar { background:#0b1423; border:1px solid #263d5c; border-radius:5px; text-align:center; }
-QProgressBar::chunk { background:#0a9bcf; border-radius:4px; }
 """
 
 def load_games():
-    if DB_FILE.exists():
-        try:
-            data = json.loads(DB_FILE.read_text(encoding="utf-8"))
-            return data if isinstance(data, list) else []
-        except Exception:
-            return []
-    return []
+    if not DB_FILE.exists():
+        return []
+    try:
+        data = json.loads(DB_FILE.read_text(encoding="utf-8"))
+        return data if isinstance(data, list) else []
+    except (OSError, json.JSONDecodeError):
+        return []
 
 def save_games(games):
-    DB_FILE.write_text(json.dumps(games, ensure_ascii=False, indent=2), encoding="utf-8")
+    temp = DB_FILE.with_suffix(".tmp")
+    temp.write_text(json.dumps(games, ensure_ascii=False, indent=2), encoding="utf-8")
+    temp.replace(DB_FILE)
 
 def guess_store(path):
-    p = str(path).lower()
-    if "steamapps" in p or "steam" in p: return "Steam"
-    if "epic games" in p or "epic" in p: return "Epic Games"
-    if "gog galaxy" in p or "gog" in p: return "GOG"
+    p = str(path).lower().replace("\\", "/")
+    if "steamapps" in p or "/steam/" in p: return "Steam"
+    if "epic games" in p or "/epic/" in p: return "Epic Games"
+    if "gog galaxy" in p or "/gog/" in p: return "GOG"
     return "Lokalna"
+
+def steam_library_roots():
+    roots = set()
+    candidates = [
+        Path(os.getenv("ProgramFiles(x86)", "C:/Program Files (x86)")) / "Steam",
+        Path(os.getenv("ProgramFiles", "C:/Program Files")) / "Steam",
+        Path("C:/Steam"),
+    ]
+    for base in candidates:
+        if (base / "steamapps").is_dir():
+            roots.add(base / "steamapps" / "common")
+            vdf = base / "steamapps" / "libraryfolders.vdf"
+            if vdf.is_file():
+                try:
+                    import re
+                    text = vdf.read_text(encoding="utf-8", errors="ignore")
+                    for raw in re.findall(r'"path"\s+"([^"]+)"', text):
+                        library = Path(raw.replace("\\\\", "\\"))
+                        roots.add(library / "steamapps" / "common")
+                except OSError:
+                    pass
+    return roots
+
+def discovery_roots():
+    roots = set(steam_library_roots())
+    pf = Path(os.getenv("ProgramFiles", "C:/Program Files"))
+    pfx = Path(os.getenv("ProgramFiles(x86)", "C:/Program Files (x86)"))
+    local = Path(os.getenv("LOCALAPPDATA", str(Path.home() / "AppData/Local")))
+    roots.update({
+        pf / "Epic Games", pfx / "Epic Games",
+        pf / "GOG Galaxy" / "Games", pfx / "GOG Galaxy" / "Games",
+        local / " GOG.com" / "Galaxy" / "Games",
+    })
+    return [p for p in roots if p.is_dir()]
 
 class AddGameDialog(QDialog):
     def __init__(self, parent=None):
@@ -79,12 +113,12 @@ class AddGameDialog(QDialog):
         layout.addWidget(buttons)
 
     def pick(self):
-        p, _ = QFileDialog.getOpenFileName(self, "Wybierz plik gry", "", "Programy (*.exe)")
-        if p:
-            self.path.setText(p)
-            if not self.name.text().strip(): self.name.setText(Path(p).stem)
+        path, _ = QFileDialog.getOpenFileName(self, "Wybierz plik gry", "", "Programy (*.exe)")
+        if path:
+            self.path.setText(path)
+            if not self.name.text().strip(): self.name.setText(Path(path).stem)
             if self.store.currentText() == "Automatycznie":
-                self.store.setCurrentText(guess_store(p))
+                self.store.setCurrentText(guess_store(path))
 
     def result_data(self):
         path = self.path.text().strip()
@@ -101,8 +135,10 @@ class NovaGameTool(QMainWindow):
         self.resize(1200, 780)
         self.setMinimumSize(960, 650)
         self.games = load_games()
-        self.started_at = None
-        self.active_game = None
+        self.session = None
+        self.session_timer = QTimer(self)
+        self.session_timer.timeout.connect(self.update_session)
+        self.session_timer.start(15000)
 
         central = QWidget()
         self.setCentralWidget(central)
@@ -132,30 +168,29 @@ class NovaGameTool(QMainWindow):
         self.footer_text = QLabel("NOVA CORE • Gotowy do pracy")
         self.footer_text.setStyleSheet("color:#8498b9;")
         footer.addWidget(self.footer_text); footer.addStretch()
-        footer.addWidget(QLabel("v1.0 ULTRA"))
+        footer.addWidget(QLabel("v1.1 ULTRA"))
         root.addLayout(footer)
 
         self.refresh_library()
-        self.timer = QTimer(self); self.timer.timeout.connect(self.update_session); self.timer.start(60000)
 
     def panel(self, title, desc=None):
-        f = QFrame(); f.setObjectName("panel")
-        l = QVBoxLayout(f)
-        h = QLabel(title); h.setStyleSheet("font-size:16px;font-weight:800;color:#62d7ff;")
-        l.addWidget(h)
+        frame = QFrame(); frame.setObjectName("panel")
+        layout = QVBoxLayout(frame)
+        heading = QLabel(title); heading.setStyleSheet("font-size:16px;font-weight:800;color:#62d7ff;")
+        layout.addWidget(heading)
         if desc:
-            d = QLabel(desc); d.setWordWrap(True); d.setStyleSheet("color:#8ea2c2;")
-            l.addWidget(d)
-        return f, l
+            description = QLabel(desc); description.setWordWrap(True); description.setStyleSheet("color:#8ea2c2;")
+            layout.addWidget(description)
+        return frame, layout
 
     def tile(self, title, value, detail):
-        f = QFrame(); f.setObjectName("tile")
-        l = QVBoxLayout(f)
-        t = QLabel(title); t.setStyleSheet("color:#8da4c6;font-size:10px;font-weight:700;")
-        v = QLabel(value); v.setStyleSheet("color:#62d7ff;font-size:23px;font-weight:900;")
-        d = QLabel(detail); d.setStyleSheet("color:#8296b8;font-size:10px;")
-        l.addWidget(t); l.addWidget(v); l.addWidget(d)
-        return f, v
+        frame = QFrame(); frame.setObjectName("tile")
+        layout = QVBoxLayout(frame)
+        heading = QLabel(title); heading.setStyleSheet("color:#8da4c6;font-size:10px;font-weight:700;")
+        value_label = QLabel(value); value_label.setStyleSheet("color:#62d7ff;font-size:23px;font-weight:900;")
+        detail_label = QLabel(detail); detail_label.setStyleSheet("color:#8296b8;font-size:10px;")
+        layout.addWidget(heading); layout.addWidget(value_label); layout.addWidget(detail_label)
+        return frame, value_label
 
     def build_dashboard(self):
         tab = QWidget(); outer = QVBoxLayout(tab); outer.setSpacing(12)
@@ -164,111 +199,109 @@ class NovaGameTool(QMainWindow):
         self.steam_tile, self.steam_value = self.tile("STEAM", "0", "tytułów")
         self.epic_tile, self.epic_value = self.tile("EPIC GAMES", "0", "tytułów")
         self.gog_tile, self.gog_value = self.tile("GOG / LOKALNE", "0", "tytułów")
-        for i, f in enumerate([self.total_games_tile, self.steam_tile, self.epic_tile, self.gog_tile]):
-            tiles.addWidget(f, 0, i)
+        for i, frame in enumerate([self.total_games_tile, self.steam_tile, self.epic_tile, self.gog_tile]):
+            tiles.addWidget(frame, 0, i)
         outer.addLayout(tiles)
-        panel, pl = self.panel("QUICK LAUNCH", "Wybierz grę z biblioteki, aby uruchomić ją bezpośrednio.")
+        panel, layout = self.panel("QUICK LAUNCH", "Wybierz grę z biblioteki, aby uruchomić ją bezpośrednio.")
         self.quick_list = QListWidget(); self.quick_list.setMaximumHeight(210)
         self.quick_list.itemDoubleClicked.connect(self.launch_selected_quick)
-        pl.addWidget(self.quick_list)
+        layout.addWidget(self.quick_list)
         buttons = QHBoxLayout()
         add = QPushButton("＋ Dodaj grę"); add.setObjectName("primary"); add.clicked.connect(self.add_game)
         launch = QPushButton("▶ Uruchom zaznaczoną"); launch.clicked.connect(self.launch_selected_quick)
         buttons.addWidget(add); buttons.addWidget(launch); buttons.addStretch()
-        pl.addLayout(buttons); outer.addWidget(panel)
+        layout.addLayout(buttons); outer.addWidget(panel)
         self.tabs.addTab(tab, "Dashboard")
 
     def build_library(self):
         tab = QWidget(); outer = QVBoxLayout(tab)
-        panel, pl = self.panel("GAME LIBRARY", "Twoja kolekcja gier z różnych platform i lokalnych instalacji.")
+        panel, layout = self.panel("GAME LIBRARY", "Twoja kolekcja gier z różnych platform i lokalnych instalacji.")
         controls = QHBoxLayout()
         self.search = QLineEdit(); self.search.setPlaceholderText("Szukaj gry…")
         self.search.textChanged.connect(self.refresh_library)
         self.filter = QComboBox(); self.filter.addItems(["Wszystkie platformy", "Steam", "Epic Games", "GOG", "Lokalna"])
         self.filter.currentTextChanged.connect(self.refresh_library)
         controls.addWidget(self.search, 1); controls.addWidget(self.filter)
-        pl.addLayout(controls)
+        layout.addLayout(controls)
         self.game_list = QListWidget()
         self.game_list.itemSelectionChanged.connect(self.show_selected_details)
-        pl.addWidget(self.game_list, 1)
+        layout.addWidget(self.game_list, 1)
         row = QHBoxLayout()
         add = QPushButton("＋ Dodaj EXE"); add.setObjectName("primary"); add.clicked.connect(self.add_game)
         launch = QPushButton("▶ Uruchom"); launch.clicked.connect(self.launch_selected)
         remove = QPushButton("Usuń z biblioteki"); remove.setObjectName("danger"); remove.clicked.connect(self.remove_selected)
         row.addWidget(add); row.addWidget(launch); row.addWidget(remove); row.addStretch()
-        pl.addLayout(row)
+        layout.addLayout(row)
         outer.addWidget(panel)
         self.tabs.addTab(tab, "Biblioteka")
 
     def build_tools(self):
         tab = QWidget(); outer = QVBoxLayout(tab)
         split = QSplitter(Qt.Horizontal)
-        left, ll = self.panel("GAME MANAGER", "Narzędzia zarządzania kolekcją.")
+        left, left_layout = self.panel("GAME MANAGER", "Narzędzia zarządzania kolekcją.")
         for label, fn in [
-            ("Skanuj typowe lokalizacje", self.scan_locations),
+            ("Skanuj lokalizacje Steam / Epic / GOG", self.scan_locations),
             ("Otwórz folder wybranej gry", self.open_game_folder),
             ("Utwórz kopię konfiguracji biblioteki", self.backup_library),
             ("Odśwież statystyki", self.refresh_library),
         ]:
-            b = QPushButton(label); b.clicked.connect(fn); ll.addWidget(b)
-        right, rl = self.panel("PERFORMANCE MONITOR", "Podstawowe informacje o systemie. Odczyty są orientacyjne.")
+            button = QPushButton(label); button.clicked.connect(fn); left_layout.addWidget(button)
+        right, right_layout = self.panel("PERFORMANCE MONITOR", "Podstawowe informacje o systemie. Odczyty są orientacyjne.")
         self.cpu_label = QLabel("CPU: —")
         self.ram_label = QLabel("RAM: —")
         self.os_label = QLabel("System: " + platform.platform())
-        for w in [self.cpu_label, self.ram_label, self.os_label]:
-            w.setStyleSheet("color:#b6c8e4;padding:6px;"); rl.addWidget(w)
+        for widget in [self.cpu_label, self.ram_label, self.os_label]:
+            widget.setStyleSheet("color:#b6c8e4;padding:6px;"); right_layout.addWidget(widget)
         refresh = QPushButton("Odśwież dane systemowe"); refresh.clicked.connect(self.refresh_system)
-        rl.addWidget(refresh); rl.addStretch()
+        right_layout.addWidget(refresh); right_layout.addStretch()
         split.addWidget(left); split.addWidget(right)
         outer.addWidget(split)
-        note = QLabel("Uwaga: monitoring sprzętu w tej wersji jest podstawowy. Temperatury GPU/CPU i zaawansowane metryki wymagają osobnych integracji.")
+        note = QLabel("Monitoring sprzętu w tej wersji jest podstawowy. Temperatury GPU/CPU wymagają dodatkowych integracji.")
         note.setWordWrap(True); note.setStyleSheet("color:#8296b8;")
         outer.addWidget(note)
         self.tabs.addTab(tab, "Narzędzia")
 
     def build_settings(self):
         tab = QWidget(); outer = QVBoxLayout(tab)
-        p, l = self.panel("NOVA SETTINGS", "Ustawienia aplikacji i informacje o danych.")
-        l.addWidget(QLabel(f"Wersja: {APP_VERSION}"))
-        l.addWidget(QLabel(f"Folder danych: {DATA_DIR}"))
-        l.addWidget(QLabel("Biblioteka jest przechowywana lokalnie w pliku library.json."))
-        b = QPushButton("Otwórz folder danych"); b.clicked.connect(lambda: os.startfile(str(DATA_DIR)) if os.name == "nt" else None)
-        l.addWidget(b)
-        outer.addWidget(p); outer.addStretch()
+        panel, layout = self.panel("NOVA SETTINGS", "Ustawienia aplikacji i informacje o danych.")
+        layout.addWidget(QLabel(f"Wersja: {APP_VERSION}"))
+        layout.addWidget(QLabel(f"Folder danych: {DATA_DIR}"))
+        layout.addWidget(QLabel("Biblioteka jest przechowywana lokalnie w pliku library.json."))
+        button = QPushButton("Otwórz folder danych"); button.clicked.connect(self.open_data_folder)
+        layout.addWidget(button)
+        outer.addWidget(panel); outer.addStretch()
         self.tabs.addTab(tab, "Ustawienia")
 
     def refresh_library(self, *_):
-        query = self.search.text().lower() if hasattr(self, "search") else ""
-        flt = self.filter.currentText() if hasattr(self, "filter") else "Wszystkie platformy"
+        query = self.search.text().casefold() if hasattr(self, "search") else ""
+        store_filter = self.filter.currentText() if hasattr(self, "filter") else "Wszystkie platformy"
         if hasattr(self, "game_list"): self.game_list.clear()
         if hasattr(self, "quick_list"): self.quick_list.clear()
-        shown = []
-        for idx, g in enumerate(self.games):
-            if query and query not in g.get("name", "").lower(): continue
-            if flt != "Wszystkie platformy" and g.get("store") != flt: continue
-            shown.append((idx, g))
-            label = f"{g.get('name','Unknown')}   •   {g.get('store','Lokalna')}"
+        for idx, game in enumerate(self.games):
+            if query and query not in game.get("name", "").casefold(): continue
+            if store_filter != "Wszystkie platformy" and game.get("store") != store_filter: continue
+            label = f"{game.get('name','Unknown')}   •   {game.get('store','Lokalna')}"
             if hasattr(self, "game_list"):
                 item = QListWidgetItem(label); item.setData(Qt.UserRole, idx); self.game_list.addItem(item)
             if hasattr(self, "quick_list"):
-                qitem = QListWidgetItem(label); qitem.setData(Qt.UserRole, idx); self.quick_list.addItem(qitem)
+                quick_item = QListWidgetItem(label); quick_item.setData(Qt.UserRole, idx); self.quick_list.addItem(quick_item)
         self.total_games_value.setText(str(len(self.games)))
         self.steam_value.setText(str(sum(g.get("store") == "Steam" for g in self.games)))
         self.epic_value.setText(str(sum(g.get("store") == "Epic Games" for g in self.games)))
         self.gog_value.setText(str(sum(g.get("store") in ("GOG", "Lokalna") for g in self.games)))
 
     def add_game(self):
-        d = AddGameDialog(self)
-        if d.exec() != QDialog.Accepted: return
-        g = d.result_data()
-        if not g["path"] or not Path(g["path"]).is_file():
+        dialog = AddGameDialog(self)
+        if dialog.exec() != QDialog.Accepted: return
+        game = dialog.result_data()
+        if not game["path"] or not Path(game["path"]).is_file():
             QMessageBox.warning(self, "NOVA GAME TOOL", "Wskaż istniejący plik EXE gry.")
             return
-        if any(x.get("path", "").lower() == g["path"].lower() for x in self.games):
+        if any(x.get("path", "").casefold() == game["path"].casefold() for x in self.games):
             QMessageBox.information(self, "NOVA GAME TOOL", "Ta gra jest już w bibliotece.")
             return
-        self.games.append(g); save_games(self.games); self.refresh_library()
-        self.footer_text.setText(f"Dodano: {g['name']}")
+        self.games.append(game); save_games(self.games); self.refresh_library()
+        self.footer_text.setText(f"Dodano: {game['name']}")
 
     def selected_game(self, widget=None):
         widget = widget or self.game_list
@@ -279,28 +312,59 @@ class NovaGameTool(QMainWindow):
 
     def launch_index(self, idx):
         if idx is None: return
-        g = self.games[idx]; path = g.get("path", "")
-        if not Path(path).is_file():
-            QMessageBox.warning(self, "Nie znaleziono gry", f"Plik nie istnieje:\n{path}\n\nMożesz usunąć wpis i dodać poprawną ścieżkę.")
+        game = self.games[idx]
+        path = Path(game.get("path", ""))
+        if not path.is_file():
+            QMessageBox.warning(self, "Nie znaleziono gry", f"Plik nie istnieje:\n{path}\n\nPopraw wpis w bibliotece.")
             return
         try:
-            subprocess.Popen([path], cwd=str(Path(path).parent))
-            g["launch_count"] = int(g.get("launch_count", 0)) + 1
-            g["last_played"] = datetime.now().isoformat(timespec="minutes")
+            process = subprocess.Popen([str(path)], cwd=str(path.parent))
+            game["launch_count"] = int(game.get("launch_count", 0)) + 1
+            game["last_played"] = datetime.now().isoformat(timespec="minutes")
             save_games(self.games); self.refresh_library()
-            self.footer_text.setText(f"Uruchomiono: {g['name']}")
-            self.started_at = time.time(); self.active_game = idx
-        except Exception as e:
-            QMessageBox.critical(self, "Błąd uruchamiania", str(e))
+            self.session = {"game_index": idx, "process": process, "last_accounted": time.monotonic()}
+            self.footer_text.setText(f"Uruchomiono: {game['name']}")
+        except (OSError, ValueError) as exc:
+            QMessageBox.critical(self, "Błąd uruchamiania", str(exc))
 
     def launch_selected(self): self.launch_index(self.selected_game())
     def launch_selected_quick(self):
         item = self.quick_list.currentItem()
         if item: self.launch_index(item.data(Qt.UserRole))
 
+    def update_session(self):
+        if not self.session:
+            return
+        proc = self.session["process"]
+        now = time.monotonic()
+        elapsed = int((now - self.session["last_accounted"]) // 60)
+        if elapsed:
+            idx = self.session["game_index"]
+            if 0 <= idx < len(self.games):
+                self.games[idx]["total_minutes"] = int(self.games[idx].get("total_minutes", 0)) + elapsed
+                save_games(self.games)
+            self.session["last_accounted"] += elapsed * 60
+        if proc.poll() is not None:
+            # Include the final partial minute only once.
+            idx = self.session["game_index"]
+            remaining = int((now - self.session["last_accounted"]) // 60)
+            if 0 <= idx < len(self.games) and remaining:
+                self.games[idx]["total_minutes"] = int(self.games[idx].get("total_minutes", 0)) + remaining
+                save_games(self.games)
+            self.session = None
+            self.footer_text.setText("Sesja gry zakończona.")
+
+    def closeEvent(self, event):
+        self.update_session()
+        self.session = None
+        super().closeEvent(event)
+
     def remove_selected(self):
         idx = self.selected_game()
         if idx is None: return
+        if self.session and self.session["game_index"] == idx:
+            QMessageBox.warning(self, "Aktywna sesja", "Nie można usunąć gry, której sesja jest obecnie śledzona.")
+            return
         name = self.games[idx].get("name", "grę")
         if QMessageBox.question(self, "Usuń wpis", f"Czy usunąć {name} z biblioteki? Pliki gry nie zostaną usunięte.") == QMessageBox.Yes:
             self.games.pop(idx); save_games(self.games); self.refresh_library()
@@ -308,81 +372,81 @@ class NovaGameTool(QMainWindow):
     def show_selected_details(self):
         idx = self.selected_game()
         if idx is not None:
-            g = self.games[idx]
-            self.footer_text.setText(f"{g['name']} • {g.get('store')} • Uruchomienia: {g.get('launch_count',0)}")
+            game = self.games[idx]
+            self.footer_text.setText(f"{game['name']} • {game.get('store')} • Uruchomienia: {game.get('launch_count',0)} • Czas: {game.get('total_minutes',0)} min")
 
     def scan_locations(self):
-        # Safe discovery: scans only known common folders for game executable candidates;
-        # user confirms each candidate before adding. It does not modify installations.
         candidates = []
-        home = Path.home()
-        roots = [
-            Path(os.getenv("ProgramFiles", "C:/Program Files")) / "Epic Games",
-            Path(os.getenv("ProgramFiles", "C:/Program Files")) / "GOG Galaxy" / "Games",
-            Path("C:/Program Files (x86)/Steam/steamapps/common"),
-            Path("C:/Program Files/Steam/steamapps/common"),
-        ]
-        for root in roots:
-            if root.exists():
-                try:
-                    for exe in root.glob("**/*.exe"):
-                        if any(x in exe.name.lower() for x in ["unins", "setup", "crash", "helper", "redist"]): continue
-                        candidates.append(exe)
-                        if len(candidates) >= 150: break
-                except (PermissionError, OSError): pass
+        seen = set()
+        for root in discovery_roots():
+            try:
+                for exe in root.rglob("*.exe"):
+                    if any(word in exe.name.casefold() for word in EXCLUDED_EXE_WORDS):
+                        continue
+                    key = str(exe).casefold()
+                    if key not in seen and not any(g.get("path", "").casefold() == key for g in self.games):
+                        seen.add(key); candidates.append(exe)
+                    if len(candidates) >= 300: break
+            except (PermissionError, OSError):
+                continue
+            if len(candidates) >= 300: break
         if not candidates:
-            QMessageBox.information(self, "Skanowanie", "Nie znaleziono plików EXE w typowych folderach Steam, Epic i GOG. Możesz dodać grę ręcznie.")
+            QMessageBox.information(self, "Skanowanie", "Nie znaleziono nowych kandydatów EXE w wykrytych lokalizacjach.")
             return
-        dlg = QDialog(self); dlg.setWindowTitle("Wyniki skanowania"); dlg.resize(650, 480)
-        lay = QVBoxLayout(dlg); lst = QListWidget()
-        for p in candidates: lst.addItem(str(p))
-        lay.addWidget(QLabel(f"Znaleziono {len(candidates)} kandydatów. Wybierz plik wykonywalny gry:"))
-        lay.addWidget(lst)
+        dialog = QDialog(self); dialog.setWindowTitle("Wyniki skanowania"); dialog.resize(700, 500)
+        layout = QVBoxLayout(dialog); listing = QListWidget()
+        for path in candidates: listing.addItem(str(path))
+        layout.addWidget(QLabel(f"Znaleziono {len(candidates)} kandydatów. Wybierz plik gry:"))
+        layout.addWidget(listing)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        buttons.accepted.connect(dlg.accept); buttons.rejected.connect(dlg.reject); lay.addWidget(buttons)
-        if dlg.exec() == QDialog.Accepted and lst.currentItem():
-            path = lst.currentItem().text()
-            if not any(g.get("path","").lower() == path.lower() for g in self.games):
-                self.games.append({"name":Path(path).stem, "path":path, "store":guess_store(path),
-                    "added":datetime.now().isoformat(timespec="seconds"), "launch_count":0,
-                    "last_played":None, "total_minutes":0})
-                save_games(self.games); self.refresh_library()
+        buttons.accepted.connect(dialog.accept); buttons.rejected.connect(dialog.reject); layout.addWidget(buttons)
+        if dialog.exec() == QDialog.Accepted and listing.currentItem():
+            path = listing.currentItem().text()
+            self.games.append({"name": Path(path).stem, "path": path, "store": guess_store(path),
+                "added": datetime.now().isoformat(timespec="seconds"), "launch_count": 0,
+                "last_played": None, "total_minutes": 0})
+            save_games(self.games); self.refresh_library()
 
     def open_game_folder(self):
         idx = self.selected_game()
-        if idx is None: return
-        folder = str(Path(self.games[idx]["path"]).parent)
-        if os.name == "nt": os.startfile(folder)
+        if idx is not None:
+            self.open_path(Path(self.games[idx]["path"]).parent)
+
+    def open_data_folder(self):
+        self.open_path(DATA_DIR)
+
+    def open_path(self, path):
+        try:
+            if os.name == "nt": os.startfile(str(path))
+            elif sys.platform == "darwin": subprocess.Popen(["open", str(path)])
+            else: subprocess.Popen(["xdg-open", str(path)])
+        except OSError as exc:
+            QMessageBox.warning(self, "Nie można otworzyć folderu", str(exc))
 
     def backup_library(self):
-        dest, _ = QFileDialog.getSaveFileName(self, "Zapisz kopię biblioteki", "nova-game-library-backup.json", "JSON (*.json)")
-        if dest:
-            Path(dest).write_text(json.dumps(self.games, ensure_ascii=False, indent=2), encoding="utf-8")
-            QMessageBox.information(self, "Kopia zapasowa", "Zapisano kopię biblioteki.")
+        destination, _ = QFileDialog.getSaveFileName(self, "Zapisz kopię biblioteki", "nova-game-library-backup.json", "JSON (*.json)")
+        if destination:
+            try:
+                Path(destination).write_text(json.dumps(self.games, ensure_ascii=False, indent=2), encoding="utf-8")
+                QMessageBox.information(self, "Kopia zapasowa", "Zapisano kopię biblioteki.")
+            except OSError as exc:
+                QMessageBox.critical(self, "Błąd kopii zapasowej", str(exc))
 
     def refresh_system(self):
         try:
             import psutil
             self.cpu_label.setText(f"CPU: {psutil.cpu_percent(interval=0.4)}%")
-            mem = psutil.virtual_memory()
-            self.ram_label.setText(f"RAM: {mem.percent}% użycia ({mem.used // (1024**3)} / {mem.total // (1024**3)} GB)")
+            memory = psutil.virtual_memory()
+            self.ram_label.setText(f"RAM: {memory.percent}% użycia ({memory.used // (1024**3)} / {memory.total // (1024**3)} GB)")
         except ImportError:
-            self.cpu_label.setText("CPU: zainstaluj opcjonalny pakiet psutil")
-            self.ram_label.setText("RAM: zainstaluj opcjonalny pakiet psutil")
-
-    def update_session(self):
-        if self.started_at and self.active_game is not None:
-            elapsed = int((time.time() - self.started_at) / 60)
-            if elapsed >= 1:
-                self.games[self.active_game]["total_minutes"] = int(self.games[self.active_game].get("total_minutes", 0)) + elapsed
-                self.started_at = time.time()
-                save_games(self.games)
+            self.cpu_label.setText("CPU: zainstaluj pakiet psutil")
+            self.ram_label.setText("RAM: zainstaluj pakiet psutil")
 
 def main():
     app = QApplication(sys.argv)
     app.setStyleSheet(STYLE)
-    w = NovaGameTool()
-    w.show()
+    window = NovaGameTool()
+    window.show()
     sys.exit(app.exec())
 
 if __name__ == "__main__":
