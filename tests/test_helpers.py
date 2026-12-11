@@ -51,6 +51,14 @@ class LibraryHelpersTests(unittest.TestCase):
     def test_profile_files_are_separate(self):
         self.assertNotEqual(app.profile_library_file("default"), app.profile_library_file("player-two"))
 
+    def test_active_profile_is_persisted_and_validated(self):
+        with tempfile.TemporaryDirectory() as directory:
+            settings = Path(directory) / "settings.json"
+            with patch.object(app, "SETTINGS_FILE", settings):
+                app.save_active_profile("player-two")
+                self.assertEqual(app.load_active_profile([{"id": "default"}, {"id": "player-two"}]), "player-two")
+                self.assertEqual(app.load_active_profile([{"id": "default"}]), "default")
+
     def test_time_format(self):
         self.assertEqual(app.format_playtime(3665), "1 godz. 1 min")
 
