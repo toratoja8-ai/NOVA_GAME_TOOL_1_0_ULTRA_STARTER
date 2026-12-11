@@ -38,6 +38,9 @@ jobs:
       - name: Validate Python syntax
         run: python -m compileall -q src
 
+      - name: Run unit tests
+        run: python -m unittest discover -s tests -v
+
       - name: Build Windows application
         run: >-
           python -m PyInstaller
