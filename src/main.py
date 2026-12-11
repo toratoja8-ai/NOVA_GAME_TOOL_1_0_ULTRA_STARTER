@@ -312,6 +312,14 @@ class NovaGameTool(QMainWindow):
 
     def launch_index(self, idx):
         if idx is None: return
+        if self.session:
+            self.update_session()
+            if self.session:
+                QMessageBox.information(
+                    self, "Aktywna sesja",
+                    "NOVA GAME TOOL śledzi jedną sesję naraz. Zakończ aktualnie śledzoną grę przed uruchomieniem kolejnej z tego launchera."
+                )
+                return
         game = self.games[idx]
         path = Path(game.get("path", ""))
         if not path.is_file():
