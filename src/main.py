@@ -21,6 +21,7 @@ DATA_DIR = Path(os.getenv("APPDATA") or Path.home()) / "NOVA_GAME_TOOL"
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 DB_FILE = DATA_DIR / "library.json"
 PROFILE_FILE = DATA_DIR / "profiles.json"
+SETTINGS_FILE = DATA_DIR / "settings.json"
 PROFILE_DIR = DATA_DIR / "profiles"
 COVER_DIR = DATA_DIR / "covers"
 COVER_DIR.mkdir(parents=True, exist_ok=True)
@@ -77,6 +78,20 @@ def save_profiles(profiles):
     temp = PROFILE_FILE.with_suffix(".tmp")
     temp.write_text(json.dumps(profiles, ensure_ascii=False, indent=2), encoding="utf-8")
     temp.replace(PROFILE_FILE)
+
+def load_active_profile(profiles):
+    try:
+        value = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
+        profile_id = value.get("active_profile") if isinstance(value, dict) else None
+    except (OSError, json.JSONDecodeError):
+        profile_id = None
+    available = {profile.get("id") for profile in profiles}
+    return profile_id if profile_id in available else "default"
+
+def save_active_profile(profile_id):
+    temp = SETTINGS_FILE.with_suffix(".tmp")
+    temp.write_text(json.dumps({"active_profile": profile_id}, indent=2), encoding="utf-8")
+    temp.replace(SETTINGS_FILE)
 
 def profile_library_file(profile_id):
     return DB_FILE if profile_id == "default" else PROFILE_DIR / f"{profile_id}.json"
@@ -185,7 +200,7 @@ class NovaGameTool(QMainWindow):
         self.resize(1320, 850)
         self.setMinimumSize(1040, 700)
         self.profiles = load_profiles()
-        self.active_profile_id = "default"
+        self.active_profile_id = load_active_profile(self.profiles)
         self.db_file = profile_library_file(self.active_profile_id)
         self.games = load_games(self.db_file)
         self.session = None
@@ -410,6 +425,7 @@ class NovaGameTool(QMainWindow):
             return
         save_games(self.games, self.db_file)
         self.active_profile_id = target_id
+        save_active_profile(target_id)
         self.db_file = profile_library_file(target_id)
         self.games = load_games(self.db_file)
         self.refresh_library()
