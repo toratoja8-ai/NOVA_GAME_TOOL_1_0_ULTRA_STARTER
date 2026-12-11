@@ -534,6 +534,7 @@ class NovaGameTool(QMainWindow):
                 "expected_path": str(path) if path.is_file() else "",
                 "started_at": now,
                 "last_accounted": now,
+                "last_saved": now,
                 "last_seen": None,
                 "boost_enabled": False,
                 "original_priorities": {}
@@ -590,15 +591,24 @@ class NovaGameTool(QMainWindow):
         now = time.monotonic()
         active_pids = self._find_active_processes()
         if active_pids:
-            session["last_seen"] = now
-            elapsed = max(0.0, now - session["last_accounted"])
-            idx = session["game_index"]
-            if 0 <= idx < len(self.games) and elapsed:
-                game = self.games[idx]
-                game["total_seconds"] = int(game.get("total_seconds", 0)) + int(elapsed)
-                game["total_minutes"] = int(game["total_seconds"]) // 60
-                save_games(self.games, self.db_file)
-            session["last_accounted"] = now
+            if session.get("last_seen") is None:
+                # Start the clock when the actual game process first appears,
+                # not when a launcher URI or splash screen was triggered.
+                session["last_seen"] = now
+                session["last_accounted"] = now
+                session["last_saved"] = now
+            else:
+                session["last_seen"] = now
+                elapsed = max(0.0, now - session["last_accounted"])
+                idx = session["game_index"]
+                if 0 <= idx < len(self.games) and elapsed:
+                    game = self.games[idx]
+                    game["total_seconds"] = float(game.get("total_seconds", int(game.get("total_minutes", 0)) * 60)) + elapsed
+                    game["total_minutes"] = int(game["total_seconds"]) // 60
+                session["last_accounted"] = now
+                if now - session.get("last_saved", now) >= 15:
+                    save_games(self.games, self.db_file)
+                    session["last_saved"] = now
             if session.get("boost_enabled"):
                 self._apply_boost_to_pids(active_pids)
             return
@@ -611,6 +621,7 @@ class NovaGameTool(QMainWindow):
         if not self.session:
             return
         self.restore_game_priority(silent=True)
+        save_games(self.games, self.db_file)
         self.session = None
         self.boost_status.setText("BOOSTER: GOTOWY")
         self.footer_text.setText("Sesja gry zakończona.")
@@ -668,13 +679,22 @@ class NovaGameTool(QMainWindow):
         self.favorite_button.setText("★ Usuń z ulubionych" if game.get("favorite") else "☆ Dodaj do ulubionych")
         self.download_cover_button.setEnabled(game.get("store") == "Steam" and bool(game.get("appid")))
 
+    def _select_game_in_list(self, idx):
+        for row in range(self.game_list.count()):
+            item = self.game_list.item(row)
+            if item.data(Qt.UserRole) == idx:
+                self.game_list.setCurrentItem(item)
+                self.show_selected_details()
+                return
+        self.show_selected_details()
+
     def toggle_favorite(self):
         idx = self.selected_game()
         if idx is None: return
         self.games[idx]["favorite"] = not bool(self.games[idx].get("favorite"))
         save_games(self.games, self.db_file)
         self.refresh_library()
-        self.show_selected_details()
+        self._select_game_in_list(idx)
 
     def choose_cover(self):
         idx = self.selected_game()
@@ -691,7 +711,7 @@ class NovaGameTool(QMainWindow):
             self.games[idx]["cover_path"] = str(destination)
             save_games(self.games, self.db_file)
             self.refresh_library()
-            self.show_selected_details()
+            self._select_game_in_list(idx)
         except OSError as exc:
             QMessageBox.critical(self, "Błąd okładki", str(exc))
 
@@ -704,7 +724,7 @@ class NovaGameTool(QMainWindow):
             QMessageBox.information(self, "Okładka Steam", "Nie znaleziono Steam App ID dla tej gry.")
             return
         destination = COVER_DIR / f"steam_{appid}_header.jpg"
-        identity = game_identity(game)
+        identity = f"{self.active_profile_id}|{game_identity(game)}"
         url = f"https://cdn.cloudflare.steamstatic.com/steam/apps/{appid}/header.jpg"
         worker = CoverDownloadTask(identity, url, destination)
         worker.signals.finished.connect(self.cover_download_finished)
@@ -714,7 +734,10 @@ class NovaGameTool(QMainWindow):
 
     def cover_download_finished(self, identity, path, error):
         self.download_cover_button.setEnabled(True)
-        game = next((g for g in self.games if game_identity(g) == identity), None)
+        if not identity.startswith(f"{self.active_profile_id}|"):
+            return
+        key = identity.split("|", 1)[1]
+        game = next((g for g in self.games if game_identity(g) == key), None)
         if error:
             QMessageBox.warning(self, "Okładka Steam", f"Nie udało się pobrać grafiki:\n{error}")
             return
